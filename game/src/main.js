@@ -1,90 +1,256 @@
-// Boot and the one loop: input is read every frame, the game advances in fixed 1/60 s steps and the
-// renderer paints what is there. Title, play, paused, won and lost screens.
-//
-// ?seed=N fixes the world. ?shot=start|play|end (with &seed=N) stages that scene instead of running
-// the loop, paints it twice and sets window.__shotReady for a screenshot.
-import { BEST_KEY, STEP, VIEW } from './config.js';
-import { createRandom } from './random.js';
-import { createGame, MODE_LOST, MODE_PAUSED, MODE_PLAY, MODE_TITLE, MODE_WON } from './game.js';
-import { ACTION_CONFIRM, ACTION_PAUSE, createInput } from './input.js';
-import { createRenderer } from './render.js';
+// Boot and the one loop. It wires the world, renderer, HUD, sound, wildlife and Wren together,
+// runs the simulation in fixed 1/60 s steps, drains the game's events into sparks, sounds,
+// rebuilt chunks and HUD updates, and paints the frame. ?seed=N fixes the world;
+// ?shot=title|mine|flip|beacon stages a screenshot scene and sets window.__shotReady.
+import { CRYSTAL_GOAL, HOTBAR, STEP } from './config.js';
+import { createAudio } from './audio.js';
+import { createCreatures } from './creatures.js';
+import { createGame, MODE } from './game.js';
+import { createHud } from './hud.js';
+import { createInput } from './input.js';
+import { createNpc } from './npc.js';
+import { createParticles } from './particles.js';
+import { createScene } from './scene.js';
 import { stageShot } from './shots.js';
+import { createAtlas } from './textures.js';
 
-const MAX_FRAME = 0.25;
+const NPC_HINT = 'Flip gravity with G to reach the sky crystals!';
+
 const params = new URLSearchParams(window.location.search);
-const shot = params.get('shot');
 const seedParam = Number.parseInt(params.get('seed') ?? '', 10);
-const seed = Number.isInteger(seedParam) ? seedParam : Math.floor(Math.random() * 4294967296);
+const seed = Number.isInteger(seedParam) ? seedParam : Math.floor(Math.random() * 1000000);
+const shot = params.get('shot');
 
-const canvas = document.getElementById('game');
-const game = createGame(createRandom(seed));
-const renderer = createRenderer(canvas);
+const canvas = document.getElementById('scene');
+const atlas = createAtlas();
+const game = createGame(seed);
+const scene = createScene(canvas, atlas, game.world);
+const particles = createParticles(scene.scene);
+const audio = createAudio();
+const creatures = createCreatures(scene.scene, game.world);
+const npc = createNpc(scene.scene, game);
 
-function readBest() {
-  try {
-    return Number.parseInt(window.localStorage.getItem(BEST_KEY) ?? '0', 10) || 0;
-  } catch {
-    return 0;
-  }
+const hud = createHud({
+  atlas,
+  handlers: {
+    start: startGame,
+    restart: restartGame,
+    resume: resumeGame,
+    respawn: respawnGame,
+  },
+});
+
+const input = createInput(canvas);
+
+function startGame() {
+  game.start();
+  scene.clearBeacon();
+  particles.clear();
+  scene.setHand(HOTBAR[game.run.slot].id);
+  hud.setMode(MODE.PLAY, game);
+  hud.setNpcHint(null);
+  input.clear();
+  input.requestLock();
+  audio.unlock();
 }
 
-function runShot(name) {
-  const best = stageShot(name, game);
-  const mouse = { x: VIEW.width / 2 + 40, y: VIEW.height / 2 + 30 };
-  let painted = 0;
-  function paint() {
-    renderer.draw(game, mouse, best);
-    painted += 1;
-    if (painted < 2) requestAnimationFrame(paint);
-    else window.__shotReady = true;
-  }
-  requestAnimationFrame(paint);
+function restartGame() {
+  startGame();
 }
 
-function runGame() {
-  const input = createInput(canvas, VIEW);
-  let best = readBest();
-  let accumulator = 0;
-  let last = performance.now();
+function resumeGame() {
+  game.resume();
+  hud.setMode(MODE.PLAY, game);
+  input.requestLock();
+  audio.unlock();
+}
 
-  function finish() {
-    if (game.run.mode === MODE_WON && (best === 0 || game.run.time < best)) {
-      best = Math.floor(game.run.time);
-      try {
-        window.localStorage.setItem(BEST_KEY, String(best));
-      } catch {
-        // Storage can be off: the best time then lasts this visit only.
+function respawnGame() {
+  game.respawn();
+  hud.setMode(MODE.PLAY, game);
+  input.requestLock();
+  audio.unlock();
+}
+
+/** Turn the game's one-shot events into sound, sparks, rebuilt geometry and HUD changes. */
+function drainEvents() {
+  for (const event of game.events) {
+    switch (event.type) {
+      case 'mine':
+        scene.rebuildAround(event.x, event.z);
+        particles.burstBlock(event.x, event.y, event.z, event.id, event.byNpc ? 9 : 14);
+        audio.mine(event.id);
+        if (!event.byNpc) scene.swingHand();
+        break;
+      case 'place':
+        scene.rebuildAround(event.x, event.z);
+        particles.burst(event.x, event.y, event.z, '#d9cdb4', event.byNpc ? 6 : 8, 1.9, 0.4);
+        audio.place();
+        break;
+      case 'crystal':
+        scene.rebuildAround(event.x, event.z);
+        particles.burst(event.x, event.y, event.z, '#8ef4ff', 26, 4.4, 1.2);
+        audio.crystal();
+        hud.crystalPop();
+        if (event.byNpc) hud.toastMessage('Wren chips a sky-crystal loose and tosses it to you.', 4.5);
+        break;
+      case 'flip':
+        audio.flip(event.dir);
+        hud.flash(event.dir > 0 ? 'crystal' : '');
+        break;
+      case 'beacon':
+        scene.rebuildAround(event.x, event.z);
+        scene.igniteBeacon(event.x, event.y, event.z);
+        particles.burst(event.x, event.y, event.z, '#a8f8ff', 40, 5.4, 2.2);
+        break;
+      case 'win': {
+        audio.win();
+        hud.setMode(MODE.WON, game);
+        input.exitLock();
+        break;
       }
+      case 'void':
+        audio.fall();
+        hud.flash('void');
+        if (event.restored) scene.rebuildAround(event.restored.x, event.restored.z);
+        hud.setMode(MODE.LOST, game);
+        input.exitLock();
+        break;
+      case 'reset':
+        scene.clearBeacon();
+        particles.clear();
+        scene.rebuildWorld(game.world);
+        creatures.reset();
+        npc.reset();
+        break;
+      case 'respawn':
+        hud.setMode(MODE.PLAY, game);
+        break;
+      default:
+        break;
     }
   }
+  game.events.length = 0;
+}
+
+function simulationStep(dt) {
+  const run = game.run;
+  if (run.mode === MODE.PLAY) {
+    const look = input.takeLook();
+    const move = input.move();
+    const intent = {
+      forward: move.forward,
+      strafe: move.strafe,
+      jump: input.jump(),
+      lookX: look.x,
+      lookY: look.y,
+      flip: input.takeFlip(),
+      slot: input.takeSlot(),
+      mine: input.takeMine(),
+      place: input.takePlace(),
+    };
+    if (input.takeMute()) hud.toastMessage(audio.toggleMute() ? 'Sound off' : 'Sound on', 1.6);
+    acc += dt;
+    let first = true;
+    let guard = 0;
+    while (acc >= STEP && guard < 5 && game.run.mode === MODE.PLAY) {
+      const stepIntent = first
+        ? intent
+        : { ...intent, lookX: 0, lookY: 0, flip: false, slot: -1, mine: false, place: false };
+      game.step(STEP, stepIntent);
+      first = false;
+      acc -= STEP;
+      guard += 1;
+    }
+    if (game.run.mode === MODE.PLAY) {
+      creatures.update(dt, elapsed, game.player);
+      npc.update(dt, elapsed);
+    }
+  } else {
+    acc = 0;
+    input.takeLook();
+    input.takeMine();
+    input.takePlace();
+    input.takeSlot();
+    input.takeFlip();
+    if (game.run.mode === MODE.TITLE) creatures.update(dt, elapsed, game.player);
+  }
+  drainEvents();
+}
+
+function renderFrame(dt) {
+  const run = game.run;
+  const player = game.player;
+  scene.syncCrystals(game.world.state.crystals);
+  scene.setTarget(run.mode === MODE.PLAY ? run.target : null);
+  scene.setHandVisible(run.mode === MODE.PLAY);
+  scene.setHand(HOTBAR[run.slot].id);
+  if (run.mode !== MODE.TITLE) scene.applyPlayerCamera(player);
+  scene.tick(elapsed, dt, player);
+  hud.update(game);
+  const nearNpc = run.mode === MODE.PLAY
+    && Math.hypot(player.pos.x - npc.x, player.pos.z - npc.z) < 6.5
+    && Math.abs(player.pos.y - npc.group.position.y) < 5;
+  hud.setNpcHint(nearNpc ? NPC_HINT : null);
+  scene.render();
+}
+
+// ---------------------------------------------------------------------------
+// Boot
+// ---------------------------------------------------------------------------
+
+scene.resize();
+scene.rebuildWorld(game.world);
+scene.setHand(HOTBAR[0].id);
+hud.setSeed(seed);
+window.addEventListener('resize', () => scene.resize());
+
+input.onLockChange((locked) => {
+  if (!locked && game.run.mode === MODE.PLAY) {
+    game.pause();
+    hud.setMode(MODE.PAUSED, game);
+    hud.setNpcHint(null);
+  }
+});
+
+canvas.addEventListener('click', () => {
+  audio.unlock();
+  if (game.run.mode === MODE.PLAY && !input.locked) input.requestLock();
+});
+canvas.addEventListener('pointerdown', () => audio.unlock());
+
+let elapsed = 0;
+let acc = 0;
+let last = performance.now();
+
+window.__flipstone = { game, scene, npc, creatures, particles, hud };
+
+if (shot) {
+  stageShot(shot, { game, scene, particles, npc, creatures, hud, seed });
+  scene.resize();
+  let painted = 0;
+  function shotFrame() {
+    painted += 1;
+    scene.tick(1.4, 1 / 60, game.player);
+    scene.render();
+    if (painted < 4) requestAnimationFrame(shotFrame);
+    else window.__shotReady = true;
+  }
+  requestAnimationFrame(shotFrame);
+} else {
+  game.run.mode = MODE.TITLE;
+  scene.lookFrom([30, 45.5, 105], [35.5, 45, 32]);
+  hud.setMode(MODE.TITLE, game);
+  hud.update(game);
 
   function frame(now) {
     requestAnimationFrame(frame);
-    accumulator += Math.min((now - last) / 1000, MAX_FRAME);
+    const dt = Math.min((now - last) / 1000, 0.1);
     last = now;
-    const actions = input.takeActions();
-    const { run } = game;
-    if (actions & ACTION_CONFIRM && (run.mode === MODE_TITLE || run.mode === MODE_WON || run.mode === MODE_LOST)) {
-      game.reset();
-      run.mode = MODE_PLAY;
-      input.takeClicks();
-    } else if (actions & ACTION_PAUSE && run.mode === MODE_PLAY) run.mode = MODE_PAUSED;
-    else if (actions & (ACTION_PAUSE | ACTION_CONFIRM) && run.mode === MODE_PAUSED) run.mode = MODE_PLAY;
-    while (accumulator >= STEP) {
-      const clicks = input.takeClicks();
-      const before = run.mode;
-      game.step(STEP, { move: input.move(), jump: input.jump(), slot: input.takeSlot(), dig: clicks.dig, place: clicks.place, mouse: input.mouse });
-      if (before === MODE_PLAY && run.mode !== MODE_PLAY && run.mode !== MODE_PAUSED) finish();
-      accumulator -= STEP;
-    }
-    renderer.draw(game, input.mouse, best);
+    elapsed += dt;
+    simulationStep(dt);
+    particles.update(dt, game.player.gravityDir);
+    renderFrame(dt);
   }
-
-  document.addEventListener('visibilitychange', () => {
-    if (document.hidden && game.run.mode === MODE_PLAY) game.run.mode = MODE_PAUSED;
-  });
   requestAnimationFrame(frame);
 }
-
-if (shot) runShot(shot);
-else runGame();

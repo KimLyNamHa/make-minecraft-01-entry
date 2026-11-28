@@ -1,16 +1,219 @@
 <!doctype html>
 <html lang="en">
 <head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Pocket Quarry</title>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Flipstone — flip gravity, build between two islands</title>
 <style>
-  html, body { margin: 0; height: 100%; overflow: hidden; background: #11141b; }
-  #game { position: fixed; inset: 0; width: 100%; height: 100%; object-fit: contain; display: block; touch-action: none; }
+  :root {
+    --cool: #8ef4ff;
+    --warm: #ffc07a;
+    --cream: #ffe9d0;
+    --ink: #080a14;
+    --line: rgba(255, 255, 255, 0.14);
+    --glass: rgba(10, 12, 22, 0.68);
+    --font: system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #080a14; color: #f2eefc; font-family: var(--font); }
+  #scene { position: fixed; inset: 0; width: 100%; height: 100%; display: block; outline: none; }
+  #vignette {
+    position: fixed; inset: 0; pointer-events: none;
+    background: radial-gradient(ellipse at 50% 45%, transparent 52%, rgba(4, 5, 12, 0.62) 100%);
+  }
+  #flash { position: fixed; inset: 0; pointer-events: none; opacity: 0; transition: opacity 0.35s ease; }
+  #flash.crystal { opacity: 1; background: radial-gradient(circle at 50% 55%, rgba(142, 244, 255, 0.28), transparent 65%); }
+  #flash.void { opacity: 1; background: radial-gradient(circle at 50% 55%, rgba(255, 120, 90, 0.24), rgba(6, 4, 10, 0.55)); }
+
+  .hidden { display: none !important; }
+
+  /* ---------- HUD ---------- */
+  #hud { position: fixed; inset: 0; pointer-events: none; opacity: 1; transition: opacity 0.25s ease; }
+  #hud.off { opacity: 0; }
+  .hud-row { position: absolute; top: 18px; left: 20px; right: 20px; display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; }
+  .pill {
+    display: flex; align-items: center; gap: 9px; padding: 9px 15px; border-radius: 999px;
+    background: var(--glass); border: 1px solid var(--line); backdrop-filter: blur(8px);
+    font-size: 13.5px; letter-spacing: 0.04em; color: #f4f0ff; white-space: nowrap;
+  }
+  .pill .gem { color: var(--cool); font-size: 16px; text-shadow: 0 0 12px rgba(142, 244, 255, 0.9); }
+  .pill .tag { font-size: 10px; letter-spacing: 0.15em; text-transform: uppercase; opacity: 0.6; }
+  #pill-crystals.pop { animation: pop 0.45s ease; }
+  @keyframes pop { 0% { transform: scale(1); } 35% { transform: scale(1.14); } 100% { transform: scale(1); } }
+  #pill-gravity { color: var(--warm); border-color: rgba(255, 192, 122, 0.35); }
+  #pill-gravity .arrow { font-size: 15px; }
+  #pill-gravity.up { color: var(--cool); border-color: rgba(142, 244, 255, 0.45); box-shadow: 0 0 20px rgba(142, 244, 255, 0.16); }
+  #goal {
+    position: absolute; top: 68px; left: 50%; transform: translateX(-50%);
+    padding: 7px 16px; border-radius: 999px; background: rgba(10, 12, 22, 0.5);
+    border: 1px solid rgba(255, 233, 208, 0.16); color: var(--cream);
+    font-size: 13px; letter-spacing: 0.035em; white-space: nowrap; max-width: 92vw; overflow: hidden; text-overflow: ellipsis;
+  }
+  #goal b { color: var(--warm); font-weight: 600; }
+  #crosshair { position: absolute; left: 50%; top: 50%; width: 20px; height: 20px; transform: translate(-50%, -50%); opacity: 0.9; }
+  #crosshair::before, #crosshair::after {
+    content: ""; position: absolute; background: rgba(255, 255, 255, 0.92); box-shadow: 0 0 3px rgba(0, 0, 0, 0.8);
+  }
+  #crosshair::before { left: 9px; top: 0; width: 2px; height: 20px; }
+  #crosshair::after { left: 0; top: 9px; width: 20px; height: 2px; }
+  #toast {
+    position: absolute; top: 24%; left: 50%; transform: translateX(-50%);
+    padding: 9px 18px; border-radius: 999px; background: rgba(8, 10, 18, 0.72);
+    border: 1px solid rgba(142, 244, 255, 0.32); color: #e9f7ff; font-size: 14px;
+    opacity: 0; transition: opacity 0.25s ease; white-space: nowrap; max-width: 86vw; overflow: hidden; text-overflow: ellipsis;
+  }
+  #toast.show { opacity: 1; }
+  #npc-hint {
+    position: absolute; left: 22px; bottom: 132px; max-width: 310px;
+    padding: 9px 13px; border-left: 3px solid var(--cool); border-radius: 8px;
+    background: rgba(10, 12, 22, 0.72); color: var(--cream); font-size: 12.5px; line-height: 1.45;
+  }
+  #npc-hint b { color: var(--cool); letter-spacing: 0.12em; font-size: 10.5px; display: block; margin-bottom: 2px; }
+  #hotbar { position: absolute; bottom: 26px; left: 50%; transform: translateX(-50%); display: flex; gap: 8px; }
+  .slot {
+    width: 78px; height: 80px; border-radius: 14px; background: rgba(10, 12, 22, 0.66);
+    border: 1px solid rgba(255, 255, 255, 0.15); display: flex; flex-direction: column;
+    align-items: center; padding-top: 7px; position: relative; transition: transform 0.14s ease, border-color 0.14s ease, box-shadow 0.14s ease;
+  }
+  .slot.active { border-color: var(--cool); transform: translateY(-7px); box-shadow: 0 0 22px rgba(142, 244, 255, 0.28); }
+  .slot .key { position: absolute; top: 4px; left: 7px; font-size: 10px; color: #d8d2ec; opacity: 0.75; }
+  .slot canvas { width: 38px; height: 38px; margin-top: 8px; image-rendering: pixelated; }
+  .slot .slot-name { margin-top: 3px; font-size: 9px; letter-spacing: 0.09em; text-transform: uppercase; color: #ece7f8; opacity: 0.72; }
+  #controls-line {
+    position: absolute; right: 22px; bottom: 32px; font-size: 10.5px; letter-spacing: 0.1em;
+    text-transform: uppercase; color: rgba(255, 255, 255, 0.5); white-space: nowrap;
+  }
+
+  /* ---------- screens ---------- */
+  .screen { position: fixed; inset: 0; display: flex; align-items: center; z-index: 10; }
+  #screen-start, #screen-won { justify-content: flex-start; padding-left: 5.4vw; }
+  #screen-pause, #screen-lost { justify-content: center; }
+  .panel {
+    width: min(570px, 46vw); padding: 34px 36px 30px; border-radius: 22px;
+    background: linear-gradient(140deg, rgba(10, 12, 24, 0.93), rgba(10, 12, 24, 0.58));
+    border: 1px solid var(--line); backdrop-filter: blur(12px);
+    box-shadow: 0 30px 80px rgba(0, 0, 0, 0.45);
+  }
+  #screen-pause .panel, #screen-lost .panel { width: min(520px, 88vw); padding: 32px 36px; }
+  .eyebrow { margin: 0 0 14px; font-size: 10.5px; letter-spacing: 0.24em; text-transform: uppercase; color: rgba(255, 233, 208, 0.55); }
+  .panel h1 {
+    margin: 0; font-size: clamp(52px, 6.4vw, 88px); line-height: 0.92; letter-spacing: 0.1em;
+    font-weight: 800; background: linear-gradient(100deg, #ffe4ba 5%, var(--warm) 38%, var(--cool) 100%);
+    -webkit-background-clip: text; background-clip: text; color: transparent;
+    filter: drop-shadow(0 6px 26px rgba(255, 180, 110, 0.16));
+  }
+  .panel h2 { margin: 0 0 10px; font-size: clamp(32px, 3.4vw, 46px); line-height: 1; letter-spacing: 0.02em; font-weight: 750; }
+  .panel h2.win { color: var(--cool); text-shadow: 0 0 30px rgba(142, 244, 255, 0.35); }
+  .panel h2.lose { color: #ff9c7e; }
+  .tagline { margin: 16px 0 22px; font-size: 15.5px; line-height: 1.55; color: rgba(242, 238, 252, 0.82); max-width: 44ch; }
+  .tagline em { color: var(--cool); font-style: normal; }
+  .start-row { display: flex; align-items: center; gap: 16px; margin-bottom: 22px; flex-wrap: wrap; }
+  .seed { font-size: 11px; letter-spacing: 0.12em; text-transform: uppercase; color: rgba(255, 255, 255, 0.45); }
+  .seed b { color: var(--cream); font-weight: 600; }
+  .cta {
+    border: none; cursor: pointer; font-family: var(--font); font-size: 15px; font-weight: 700;
+    letter-spacing: 0.02em; color: #241a0e; padding: 14px 28px; border-radius: 999px;
+    background: linear-gradient(120deg, #ffe6bd, var(--warm) 60%, #ffab5e);
+    box-shadow: 0 10px 30px rgba(255, 170, 94, 0.25); transition: transform 0.12s ease, filter 0.12s ease;
+  }
+  .cta:hover { transform: translateY(-1px); filter: brightness(1.05); }
+  .ghost {
+    border: 1px solid rgba(255, 255, 255, 0.22); background: rgba(255, 255, 255, 0.04); color: #efeafd;
+    font-family: var(--font); font-size: 14px; font-weight: 600; padding: 12px 22px; border-radius: 999px;
+    cursor: pointer; transition: background 0.12s ease, border-color 0.12s ease;
+  }
+  .ghost:hover { background: rgba(255, 255, 255, 0.1); border-color: rgba(255, 255, 255, 0.36); }
+  .controls-grid {
+    display: grid; grid-template-columns: 1fr 1fr; gap: 8px 18px; padding: 16px 0 4px;
+    border-top: 1px solid rgba(255, 255, 255, 0.1); margin-top: 2px;
+  }
+  .controls-grid div { font-size: 12px; color: rgba(242, 238, 252, 0.72); display: flex; align-items: center; gap: 8px; }
+  kbd {
+    display: inline-block; min-width: 20px; text-align: center; padding: 2px 6px; border-radius: 6px;
+    background: rgba(255, 255, 255, 0.08); border: 1px solid rgba(255, 255, 255, 0.18);
+    font-family: var(--font); font-size: 10.5px; font-weight: 700; color: #fff6e8; letter-spacing: 0.04em;
+  }
+  .footnote { margin: 16px 0 0; font-size: 11.5px; line-height: 1.5; color: rgba(255, 255, 255, 0.42); }
+  .stat-line { margin: 14px 0 4px; font-size: 13.5px; line-height: 1.7; color: rgba(242, 238, 252, 0.8); }
+  .stat-line b { color: var(--cream); font-weight: 650; }
+  .btn-row { display: flex; gap: 12px; margin-top: 22px; flex-wrap: wrap; }
+  .pause-note { margin: 0 0 4px; color: rgba(242, 238, 252, 0.7); font-size: 13.5px; line-height: 1.6; }
 </style>
 </head>
 <body>
-<canvas id="game" aria-label="Pocket Quarry: dig through the block ground, place blocks and bring up six gems"></canvas>
+<canvas id="scene" aria-label="Flipstone: a first-person voxel sandbox of two floating islands, where pressing G flips gravity"></canvas>
+<div id="vignette"></div>
+<div id="flash"></div>
+
+<div id="hud" class="off">
+  <div class="hud-row">
+    <div class="pill" id="pill-crystals"><span class="gem">◆</span><span id="crystal-count">0 / 6</span><span class="tag">sky-crystals</span></div>
+    <div class="pill" id="pill-gravity"><span class="arrow" id="gravity-arrow">▼</span><span id="gravity-label">gravity down</span></div>
+  </div>
+  <div id="goal">Six sky-crystals hide on the islands</div>
+  <div id="crosshair"></div>
+  <div id="toast"></div>
+  <div id="npc-hint" class="hidden"><b>WREN · FELLOW BUILDER</b><span id="npc-hint-text"></span></div>
+  <div id="hotbar"></div>
+  <div id="controls-line">LMB mine · RMB place · 1–5 block · G flip · Esc pause</div>
+</div>
+
+<div id="screen-start" class="screen">
+  <div class="panel">
+    <p class="eyebrow">make.fun · Make Minecraft (with a twist!)</p>
+    <h1>FLIPSTONE</h1>
+    <p class="tagline">A green island under your feet, its upside-down twin overhead. Mine both, build a bridge between them, and flip gravity with <em>G</em> to walk on the ceiling.</p>
+    <div class="start-row">
+      <button id="btn-start" class="cta">Start exploring</button>
+      <span class="seed">seed <b id="seed-label">7</b></span>
+    </div>
+    <div class="controls-grid">
+      <div><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> walk</div>
+      <div><kbd>Space</kbd> jump</div>
+      <div><kbd>G</kbd> flip gravity</div>
+      <div><kbd>Mouse</kbd> look</div>
+      <div><kbd>LMB</kbd> mine a block</div>
+      <div><kbd>RMB</kbd> place a block</div>
+      <div><kbd>1–5</kbd> pick your block</div>
+      <div><kbd>Esc</kbd> pause</div>
+    </div>
+    <p class="footnote">Find all six sky-crystals — three on the ground island, three hanging beneath the ceiling island — then raise a beacon on the summit dais. Fall into the void and a crystal slips back to its perch.</p>
+  </div>
+</div>
+
+<div id="screen-pause" class="screen hidden">
+  <div class="panel">
+    <h2>Paused</h2>
+    <p class="pause-note">The islands wait. Gravity is currently <b id="pause-gravity">down</b>.</p>
+    <div class="btn-row">
+      <button id="btn-resume" class="cta">Keep exploring</button>
+      <button id="btn-restart" class="ghost">Restart world</button>
+    </div>
+  </div>
+</div>
+
+<div id="screen-lost" class="screen hidden">
+  <div class="panel">
+    <h2 class="lose">Into the void</h2>
+    <p class="stat-line" id="lost-text">You fell off the island. A sky-crystal slipped away and drifted back to its perch.</p>
+    <div class="btn-row">
+      <button id="btn-respawn" class="cta">Respawn at the summit</button>
+      <button id="btn-restart-lost" class="ghost">Restart world</button>
+    </div>
+  </div>
+</div>
+
+<div id="screen-won" class="screen hidden">
+  <div class="panel">
+    <p class="eyebrow">The summit is lit</p>
+    <h2 class="win">The beacon burns</h2>
+    <p class="stat-line" id="won-stats"></p>
+    <div class="btn-row">
+      <button id="btn-again" class="cta">Play again</button>
+    </div>
+  </div>
+</div>
+
 <script type="module" src="./src/main.js"></script>
 </body>
 </html>

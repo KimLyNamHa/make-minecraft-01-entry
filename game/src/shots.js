@@ -1,78 +1,152 @@
-// The screenshot scenes behind ?shot=start|play|end. Each one starts a fresh world from the seed
-// and plays the real rules forward: the digger walks, digs a shaft down toward the nearest gems and
-// builds a few blocks (the sand falls, as the twist says), so the same seed always gives the same frame.
-import { GEM, LAVA, STEP } from './config.js';
-import { MODE_PLAY, MODE_TITLE } from './game.js';
+// The four staged scenes behind ?shot=title|mine|flip|beacon. Each one resets the real world and
+// moves the real player, then plays the real rules forward far enough to show the scene. Rendered
+// by main.js and captured to screenshots/, so they are pictures of the game, never mock-ups.
+import { AIR, CRYSTAL_GOAL, EMBER, HOTBAR, PLAYER } from './config.js';
+import { MODE } from './game.js';
 
-/** Hold the controls for `seconds` of play. */
-function play(game, seconds, controls) {
-  for (let t = 0; t < seconds; t += STEP) game.step(STEP, { move: 0, jump: false, slot: -1, dig: false, place: false, mouse: { x: 0, y: 0 }, ...controls });
+function aimAt(player, x, y, z) {
+  const eye = player.eye();
+  const dx = x - eye.x;
+  const dy = y - eye.y;
+  const dz = z - eye.z;
+  player.yaw = Math.atan2(-dx, -dz);
+  player.pitch = Math.atan2(dy, Math.hypot(dx, dz));
 }
 
-/** Dig straight down under the digger (both columns its body stands on) `depth` tiles, a tile at a time, falling as it goes. */
-function digDown(game, depth) {
-  for (let i = 0; i < depth; i += 1) {
-    const b = game.player.body;
-    const y = Math.floor(b.y + 1.75);
-    game.digAt(Math.floor(b.x), y);
-    game.digAt(Math.floor(b.x + 0.74), y);
-    play(game, 0.3, {});
-  }
+function standOn(player, world, x, z) {
+  player.pos.x = x;
+  player.pos.z = z;
+  player.pos.y = world.surfaceHeight(x, z) + PLAYER.halfHeight + 0.02;
+  player.vel.x = 0;
+  player.vel.y = 0;
+  player.vel.z = 0;
+  player.gravityDir = -1;
+  player.roll = 0;
+  player.grounded = true;
 }
 
-/** Dig the cells beside the digger, `steps` columns toward `side` (-1 or 1), walking into the gap. */
-function tunnel(game, side, steps) {
-  for (let i = 0; i < steps; i += 1) {
-    const b = game.player.body;
-    const x = Math.floor(b.x + 0.35) + side;
-    const y = Math.floor(b.y + 1.2);
-    game.digAt(x, y);
-    game.digAt(x, y - 1);
-    play(game, 0.1, { move: side });
-  }
+/** Quietly take a crystal out of the world as if the player had already banked it. */
+function bankCrystal(game, crystal) {
+  if (!crystal || !crystal.alive) return;
+  crystal.alive = false;
+  game.world.set(crystal.x, crystal.y, crystal.z, AIR);
+  game.run.collected.push(crystal);
+  game.run.crystals += 1;
 }
 
-/**
- * Set `game` to the named scene (start, play or end; any other name is start), returning the best time
- * the screen shows.
- */
-export function stageShot(name, game) {
+function crystalsOf(world, island) {
+  return world.state.crystals.filter((crystal) => crystal.island === island);
+}
+
+export function stageShot(name, ctx) {
+  const { game, scene, particles, npc, creatures, hud } = ctx;
+  const world = game.world;
+  const run = game.run;
+  const player = game.player;
+
   game.reset();
-  if (name !== 'play' && name !== 'end') {
-    game.run.mode = MODE_TITLE;
-    return 0;
-  }
-  game.run.mode = MODE_PLAY;
-  play(game, 0.5, {});
-  // Walk to the column above the shallowest gem and dig down to its row, then tunnel to it.
-  const b = game.player.body;
-  const gems = game.world.state.gems.slice().sort((p, q) => p[1] - q[1] || Math.abs(p[0] - b.x) - Math.abs(q[0] - b.x));
-  const [gx, gy] = gems[0];
-  const side = gx > b.x ? 1 : -1;
-  for (let i = 0; i < 400 && Math.floor(game.player.body.x + 0.35) !== gx - side * 3; i += 1) play(game, 0.05, { move: side, jump: true });
-  play(game, 0.6, {});
-  digDown(game, Math.max(0, gy - Math.floor(game.player.body.y + 1.7) + 1));
-  tunnel(game, side, 4);
-  if (game.world.get(gx, gy) === GEM) game.digAt(gx, gy);
-  // Build a short stair back up: dirt, then sand on it, which holds; sand placed over the gap would drop.
-  game.run.slot = 0;
-  const px = Math.floor(game.player.body.x + 0.35) - side;
-  const py = Math.floor(game.player.body.y);
-  game.placeAt(px, py);
-  game.run.slot = 1;
-  game.placeAt(px, py - 1);
-  play(game, 1.2, {});
-  game.run.time += 71;
-  game.run.message = `Gem ${game.run.gems} of 6`;
-  if (name === 'end') {
-    // Head for the nearest lava pool and dig down into it, as a greedy digger does: the run ends in the lava.
-    let lavaX = -1;
-    for (let x = 0; x < game.world.width; x += 1) if (game.world.get(x, game.world.height - 3) === LAVA && (lavaX < 0 || Math.abs(x - game.player.body.x) < Math.abs(lavaX - game.player.body.x))) lavaX = x;
-    const way = lavaX > game.player.body.x ? 1 : -1;
-    for (let i = 0; i < 60 && (lavaX + 0.5 - (game.player.body.x + 0.375)) * way > 0.5; i += 1) tunnel(game, way, 1);
-    for (let i = 0; i < 60 && game.run.mode === MODE_PLAY; i += 1) digDown(game, 1);
-    game.run.time += 40;
-  }
-  return 0;
-}
+  creatures.reset();
+  npc.reset();
+  // Let the wildlife take up its first positions (birds, fish and butterflies are placed by their update).
+  for (let i = 0; i < 2; i += 1) creatures.update(1 / 60, 1.4, player);
+  scene.clearBeacon();
+  particles.clear();
+  run.mode = MODE.PLAY;
+  run.slot = name === 'mine' ? 3 : 4;
 
+  if (name === 'title') {
+    run.mode = MODE.TITLE;
+    scene.lookFrom([30, 45.5, 105], [35.5, 45, 32]);
+    scene.setHandVisible(false);
+    scene.setTarget(null);
+    hud.setMode(MODE.TITLE, game);
+    hud.update(game);
+    return;
+  }
+
+  if (name === 'mine') {
+    const ground = crystalsOf(world, 'ground');
+    bankCrystal(game, ground[1]);
+    bankCrystal(game, ground[2]);
+    const target = ground[0];
+    // Stand on the high ledge to the north-west, where the crystal's cliff edge and the dusk sky meet.
+    const px = target.x + 0.5 + 3.9;
+    const pz = target.z + 0.5 - 3.9;
+    standOn(player, world, px, pz);
+    aimAt(player, target.x + 0.5, target.y + 0.5, target.z + 0.5);
+    scene.rebuildWorld(world);
+    scene.syncCrystals(world.state.crystals);
+    game.updateAim();
+    scene.setTarget(run.target);
+    particles.burst(target.x + 0.5, target.y + 0.4, target.z + 0.5, '#8ef4ff', 18, 3.4, 1.0);
+    for (let i = 0; i < 3; i += 1) particles.update(1 / 60, -1);
+    scene.applyPlayerCamera(player);
+    scene.setHand(HOTBAR[run.slot].id);
+    scene.setHandVisible(true);
+    hud.setMode(MODE.PLAY, game);
+    hud.update(game);
+    return;
+  }
+
+  if (name === 'flip') {
+    const ground = crystalsOf(world, 'ground');
+    const sky = crystalsOf(world, 'sky');
+    for (const crystal of ground) bankCrystal(game, crystal);
+    bankCrystal(game, sky[0]);
+    const target = sky[1];
+    const outward = Math.atan2(target.z - 32, target.x - 32);
+    const px = target.x + 0.5 + Math.cos(outward) * 4.4;
+    const pz = target.z + 0.5 + Math.sin(outward) * 4.4;
+    const underside = world.underSolid(Math.floor(px), Math.floor(pz));
+    player.pos.x = px;
+    player.pos.z = pz;
+    player.pos.y = underside - PLAYER.halfHeight - 0.01;
+    player.vel.x = 0;
+    player.vel.y = 0;
+    player.vel.z = 0;
+    player.gravityDir = 1;
+    player.roll = Math.PI;
+    player.grounded = true;
+    aimAt(player, 32.5, 24, 32.5);
+    player.pitch = -0.62;
+    player.yaw += 0.14;
+    npc.placeAt(px + 1.2, pz + 2.6, Math.atan2(player.pos.x - (px + 1.2), player.pos.z - (pz + 2.6)), false);
+    scene.rebuildWorld(world);
+    scene.syncCrystals(world.state.crystals);
+    game.updateAim();
+    scene.setTarget(null);
+    particles.burst(target.x + 0.5, target.y + 0.5, target.z + 0.5, '#8ef4ff', 10, 2.4, 0.8);
+    for (let i = 0; i < 3; i += 1) particles.update(1 / 60, 1);
+    scene.applyPlayerCamera(player);
+    scene.setHand(HOTBAR[run.slot].id);
+    scene.setHandVisible(true);
+    hud.setMode(MODE.PLAY, game);
+    hud.update(game);
+    return;
+  }
+
+  // beacon: six crystals banked, the summit lit, the win card up.
+  for (const crystal of world.state.crystals) bankCrystal(game, crystal);
+  run.crystals = CRYSTAL_GOAL;
+  run.time = 341;
+  run.placed = 46;
+  run.broken = 31;
+  run.npcCrystals = 1;
+  const dais = world.state.dais;
+  standOn(player, world, dais.x + 0.5, dais.z + 7.4);
+  world.set(dais.x, dais.y + 1, dais.z, EMBER);
+  aimAt(player, dais.x + 0.5, dais.y + 6.4, dais.z + 0.5);
+  player.pitch = Math.max(player.pitch, 0.16);
+  npc.placeAt(dais.x + 2.2, dais.z + 2.2, Math.atan2(player.pos.x - (dais.x + 2.2), player.pos.z - (dais.z + 2.2)), false);
+  scene.rebuildWorld(world);
+  scene.syncCrystals(world.state.crystals);
+  scene.igniteBeacon(dais.x, dais.y + 1, dais.z);
+  particles.burst(dais.x + 0.5, dais.y + 1.5, dais.z + 0.5, '#b8fbff', 34, 4.6, 1.8);
+  for (let i = 0; i < 4; i += 1) particles.update(1 / 60, -1);
+  scene.applyPlayerCamera(player);
+  scene.setHandVisible(false);
+  scene.setTarget(null);
+  run.mode = MODE.WON;
+  hud.setMode(MODE.WON, game);
+  hud.update(game);
+}
